@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Quiz</title>
+    <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Firebase SDK -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        // ============================================
+        // FIREBASE CONFIGURATION
+        // ============================================
+        const firebaseConfig = {
+            apiKey: "AIzaSyAaZShMQh3bMdw9IjW5HYn9Ps5dZq9NLiw",
+            authDomain: "classroom-interaction-system.firebaseapp.com",
+            databaseURL: "https://classroom-interaction-system-default-rtdb.firebaseio.com",
+            projectId: "classroom-interaction-system",
+            storageBucket: "classroom-interaction-system.appspot.com",
+            messagingSenderId: "315267444655",
+            appId: "1:315267444655:web:09b24ef19ca505554b495a"
+        };
+
+        // Initialize Firebase
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
+        const database = firebase.database();
+
+        // ============================================
+        // FIREBASE SERVICE
+        // ============================================
+        const FirebaseService = {
+            // Check if game exists
+            checkGameExists: async (gameCode) => {
+                const snapshot = await database.ref(`games/${gameCode}`).once('value');
+                return snapshot.exists();
+            },
+
+            // Join game
+            joinGame: async (gameCode, studentName) => {
+                const playersRef = database.ref(`games/${gameCode}/players`);
+                
+                // Check if name already exists
+                const snapshot = await playersRef.once('value');
+                const players = snapshot.val() || {};
+                const nameExists = Object.values(players).some(p => p.name === studentName);
+                
+                if (nameExists) {
+                    throw new Error('Name already taken');
+                }
+
+                // Add player
+                const newPlayerRef = playersRef.push();
+                await newPlayerRef.set({
+                    name: studentName,
+                    joinedAt: Date.now()
+                });
+
+                return newPlayerRef.key;
+            },
+
+            // Listen to game state
+            subscribeToGame: (gameCode, callback) => {
+                const gameRef = database.ref(`games/${gameCode}`);
+                gameRef.on('value', (snapshot) => {
+                    const data = snapshot.val();
+                    callback(data);
+                });
+                return () => gameRef.off('value');
+            },
+
+            // Submit answer
+            submitAnswer: async (gameCode, playerId, questionIndex, answer, timeLeft, correctAnswer) => {
+                const isCorrect = answer === correctAnswer;
+                const points = isCorrect ? Math.floor(1000 * (timeLeft / 30)) : 0;
+
+                await database.ref(`games/${gameCode}/answers/${playerId}/${questionIndex}`).set({
+                    answer,
+                    timeLeft,
+                    isCorrect,
+                    points,
+                    timestamp: Date.now()
+                });
+
+                return { isCorrect, points };
+            }
+        };
+
+        // ============================================
+        // COMPONENTS
+        // ============================================
+
+        // Join Screen
+        const JoinScreen = ({ onJoin }) => {
+            const [gameCode, setGameCode] = useState('');
+            const [studentName, setStudentName] = useState('');
+            const [isJoining, setIsJoining] = useState(false);
+            const [error, setError] = useState('');
+
+            const handleJoin = async () => {
+                if (!gameCode.trim() || !studentName.trim()) {
+                    setError('Please enter both game code and your name');
+                    return;
+                }
+
+                setIsJoining(true);
+                setError('');
+
+                try {
+                    const exists = await FirebaseService.checkGameExists(gameCode.trim());
+                    if (!exists) {
+                        setError('Game not found. Please check the code.');
+                        setIsJoining(false);
+                        return;
+                    }
+
+                    const playerId = await FirebaseService.joinGame(gameCode.trim(), studentName.trim());
+                    onJoin(gameCode.trim(), studentName.trim(), playerId);
+                } catch (err) {
+                    setError(err.message || 'Error joining game. Please try again.');
+                    setIsJoining(false);
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full space-y-6">
+                        <div className="text-center">
+                            <div className="text-6xl mb-4">🎯</div>
+                            <h1 className="text-4xl font-bold text-gray-800 mb-2">Join Quiz</h1>
+                            <p className="text-gray-600">Enter the game code from your teacher</p>
+                        </div>
+
+                        <div className="space-y-4">
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-2">
+                                    Game Code
+                                </label>
+                                <input
+                                    type="text"
+                                    placeholder="123456"
+                                    value={gameCode}
+                                    onChange={(e) => setGameCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-purple-500 focus:outline-none text-center text-2xl font-bold text-gray-800 tracking-wider"
+                                    maxLength="6"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-2">
+                                    Your Name
+                                </label>
+                                <input
+                                    type="text"
+                                    placeholder="Enter your name"
+                                    value={studentName}
+                                    onChange={(e) => setStudentName(e.target.value)}
+                                    onKeyPress={(e) => e.key === 'Enter' && handleJoin()}
+                                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-purple-500 focus:outline-none text-gray-800"
+                                />
+                            </div>
+
+                            {error && (
+                                <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded">
+                                    {error}
+                                </div>
+                            )}
+
+                            <button
+                                onClick={handleJoin}
+                                disabled={isJoining}
+                                className="w-full bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 disabled:from-gray-400 disabled:to-gray-500 text-white font-bold py-4 rounded-lg text-xl transition shadow-lg disabled:cursor-not-allowed"
+                            >
+                                {isJoining ? 'Joining...' : 'Join Game'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Waiting Screen
+        const WaitingScreen = ({ studentName }) => (
+            <div className="min-h-screen bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center p-4">
+                <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full text-center space-y-6">
+                    <div className="text-6xl animate-bounce">⏳</div>
+                    <h2 className="text-3xl font-bold text-gray-800">Welcome, {studentName}!</h2>
+                    <p className="text-xl text-gray-600">Waiting for teacher to start the game...</p>
+                    <div className="flex justify-center space-x-2">
+                        <div className="w-3 h-3 bg-purple-600 rounded-full animate-pulse"></div>
+                        <div className="w-3 h-3 bg-purple-600 rounded-full animate-pulse" style={{animationDelay: '0.2s'}}></div>
+                        <div className="w-3 h-3 bg-purple-600 rounded-full animate-pulse" style={{animationDelay: '0.4s'}}></div>
+                    </div>
+                </div>
+            </div>
+        );
+
+        // Question Screen
+        const QuestionScreen = ({ studentName, gameState, playerId, onAnswerSubmitted }) => {
+            const [selectedAnswer, setSelectedAnswer] = useState(null);
+            const [timeLeft, setTimeLeft] = useState(30);
+            const [isSubmitted, setIsSubmitted] = useState(false);
+
+            const currentQuestion = gameState.questions[gameState.currentQuestionIndex];
+
+            useEffect(() => {
+                setSelectedAnswer(null);
+                setIsSubmitted(false);
+                setTimeLeft(30);
+
+                const timer = setInterval(() => {
+                    setTimeLeft(prev => {
+                        if (prev <= 1) {
+                            clearInterval(timer);
+                            if (!isSubmitted) {
+                                handleSubmit(null, 0);
+                            }
+                            return 0;
+                        }
+                        return prev - 1;
+                    });
+                }, 1000);
+
+                return () => clearInterval(timer);
+            }, [gameState.currentQuestionIndex]);
+
+            const handleSubmit = async (answer, time) => {
+                if (isSubmitted) return;
+                setIsSubmitted(true);
+
+                const result = await FirebaseService.submitAnswer(
+                    gameState.code,
+                    playerId,
+                    gameState.currentQuestionIndex,
+                    answer,
+                    time,
+                    currentQuestion.correctAnswer
+                );
+
+                onAnswerSubmitted(result);
+            };
+
+            const handleAnswerClick = (index) => {
+                if (!isSubmitted && timeLeft > 0) {
+                    setSelectedAnswer(index);
+                    handleSubmit(index, timeLeft);
+                }
+            };
+
+            const colors = [
+                'from-red-500 to-red-600',
+                'from-blue-500 to-blue-600',
+                'from-yellow-500 to-yellow-600',
+                'from-green-500 to-green-600'
+            ];
+
+            const emojis = ['🔴', '🔵', '🟡', '🟢'];
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 flex flex-col p-4">
+                    {/* Header */}
+                    <div className="bg-white rounded-lg shadow-lg p-4 mb-4">
+                        <div className="flex justify-between items-center">
+                            <span className="text-lg font-bold text-gray-800">{studentName}</span>
+                            <div className="flex items-center space-x-4">
+                                <span className="text-sm text-gray-600">
+                                    Q{gameState.currentQuestionIndex + 1}/{gameState.questions.length}
+                                </span>
+                                <div className={`text-2xl font-bold ${timeLeft <= 5 ? 'text-red-600 animate-pulse' : 'text-purple-600'}`}>
+                                    {timeLeft}s
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Question */}
+                    <div className="bg-white rounded-lg shadow-lg p-6 mb-4">
+                        <h2 className="text-2xl md:text-3xl font-bold text-gray-800 text-center">
+                            {currentQuestion.question}
+                        </h2>
+                    </div>
+
+                    {/* Answer Options */}
+                    <div className="flex-grow grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                        {currentQuestion.options.map((option, index) => (
+                            <button
+                                key={index}
+                                onClick={() => handleAnswerClick(index)}
+                                disabled={isSubmitted || timeLeft === 0}
+                                className={`bg-gradient-to-br ${colors[index]} hover:scale-105 disabled:scale-100 disabled:opacity-60 text-white font-bold text-xl md:text-2xl p-8 rounded-2xl shadow-xl transition-all duration-200 ${
+                                    selectedAnswer === index ? 'ring-4 ring-white' : ''
+                                } disabled:cursor-not-allowed flex flex-col items-center justify-center`}
+                            >
+                                <div className="text-4xl mb-2">{emojis[index]}</div>
+                                <div className="text-center">{option}</div>
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Status Messages */}
+                    {isSubmitted && (
+                        <div className="bg-white rounded-lg shadow-lg p-6 text-center">
+                            <div className="text-4xl mb-2">✓</div>
+                            <p className="text-xl font-bold text-green-600">Answer Submitted!</p>
+                            <p className="text-gray-600">Waiting for results...</p>
+                        </div>
+                    )}
+
+                    {timeLeft === 0 && !isSubmitted && (
+                        <div className="bg-white rounded-lg shadow-lg p-6 text-center">
+                            <div className="text-4xl mb-2">⏰</div>
+                            <p className="text-xl font-bold text-red-600">Time's Up!</p>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // Results Screen
+        const ResultsScreen = ({ studentName, lastResult, totalScore }) => (
+            <div className="min-h-screen bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center p-4">
+                <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full text-center space-y-6">
+                    <div className={`text-8xl ${lastResult?.isCorrect ? 'animate-bounce' : 'animate-pulse'}`}>
+                        {lastResult?.isCorrect ? '🎉' : '😔'}
+                    </div>
+                    <h2 className={`text-4xl font-bold ${lastResult?.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
+                        {lastResult?.isCorrect ? 'Correct!' : 'Incorrect'}
+                    </h2>
+                    <div>
+                        <p className="text-gray-600 text-sm">You earned</p>
+                        <div className="text-6xl font-bold text-purple-600">
+                            +{lastResult?.points || 0}
+                        </div>
+                        <p className="text-gray-600 text-sm mt-2">points</p>
+                    </div>
+                    <div className="border-t-2 border-gray-200 pt-4">
+                        <p className="text-gray-600 text-sm">Total Score</p>
+                        <div className="text-4xl font-bold text-gray-800">
+                            {totalScore}
+                        </div>
+                    </div>
+                    <p className="text-gray-600 text-xl">Waiting for next question...</p>
+                </div>
+            </div>
+        );
+
+        // Game Over Screen
+        const GameOverScreen = ({ studentName, totalScore }) => (
+            <div className="min-h-screen bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center p-4">
+                <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full text-center space-y-6">
+                    <div className="text-8xl animate-bounce">🏆</div>
+                    <h2 className="text-4xl font-bold text-gray-800">Game Over!</h2>
+                    <div>
+                        <p className="text-gray-600 text-lg">Great job, {studentName}!</p>
+                        <div className="text-6xl font-bold text-purple-600 my-4">
+                            {totalScore}
+                        </div>
+                        <p className="text-gray-600 text-sm">Final Score</p>
+                    </div>
+                    <button
+                        onClick={() => window.location.reload()}
+                        className="w-full bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white font-bold py-4 rounded-lg text-xl transition shadow-lg"
+                    >
+                        Play Again
+                    </button>
+                </div>
+            </div>
+        );
+
+        // Main App
+        const App = () => {
+            const [screen, setScreen] = useState('join');
+            const [gameCode, setGameCode] = useState('');
+            const [studentName, setStudentName] = useState('');
+            const [playerId, setPlayerId] = useState('');
+            const [gameState, setGameState] = useState(null);
+            const [lastResult, setLastResult] = useState(null);
+            const [totalScore, setTotalScore] = useState(0);
+
+            useEffect(() => {
+                if (!gameCode || !playerId) return;
+
+                const unsubscribe = FirebaseService.subscribeToGame(gameCode, (data) => {
+                    if (!data) {
+                        // Game deleted
+                        alert('Game has ended');
+                        window.location.reload();
+                        return;
+                    }
+
+                    setGameState(data);
+
+                    if (data.phase === 'lobby') {
+                        setScreen('waiting');
+                    } else if (data.phase === 'question') {
+                        setScreen('question');
+                    } else if (data.phase === 'results') {
+                        // Calculate total score
+                        const answers = data.answers?.[playerId] || {};
+                        const score = Object.values(answers).reduce((sum, ans) => sum + (ans.points || 0), 0);
+                        setTotalScore(score);
+                        setScreen('results');
+                    } else if (data.phase === 'end') {
+                        setScreen('gameOver');
+                    }
+                });
+
+                return unsubscribe;
+            }, [gameCode, playerId]);
+
+            const handleJoin = (code, name, id) => {
+                setGameCode(code);
+                setStudentName(name);
+                setPlayerId(id);
+                setScreen('waiting');
+            };
+
+            const handleAnswerSubmitted = (result) => {
+                setLastResult(result);
+            };
+
+            if (screen === 'join') {
+                return <JoinScreen onJoin={handleJoin} />;
+            }
+
+            if (screen === 'waiting') {
+                return <WaitingScreen studentName={studentName} />;
+            }
+
+            if (screen === 'question' && gameState) {
+                return (
+                    <QuestionScreen
+                        studentName={studentName}
+                        gameState={gameState}
+                        playerId={playerId}
+                        onAnswerSubmitted={handleAnswerSubmitted}
+                    />
+                );
+            }
+
+            if (screen === 'results') {
+                return <ResultsScreen studentName={studentName} lastResult={lastResult} totalScore={totalScore} />;
+            }
+
+            if (screen === 'gameOver') {
+                return <GameOverScreen studentName={studentName} totalScore={totalScore} />;
+            }
+
+            return <WaitingScreen studentName={studentName} />;
+        };
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
